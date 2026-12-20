@@ -1,0 +1,10 @@
+{
+  "name": "store-daily-report-demo",
+  "version": "1.0.0",
+  "description": "门店运营数据日报 · 轻量级业务数据中台（公开脱敏演示版）",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-reporter=spec tests/demo.test.js"
+  }
+}

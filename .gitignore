@@ -1,0 +1,27 @@
+# Local CloudBase credentials & environment configs (NEVER commit)
+config/cloudbase.config.js
+config/cloudbase.config.local.js
+config/initial-credentials.local.txt
+config/*.local.*
+config/*.local.json
+cloudbaserc.json
+cloudbase/cloudbaserc.json
+.cloudbaserc*
+.env
+.env.*
+!.env.example
+
+# Dependencies & build artifacts
+node_modules/
+dist/
+coverage/
+*.log
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Raw operational xlsx exports (read-only input, not committed)
+目标表-*.xlsx

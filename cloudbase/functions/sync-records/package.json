@@ -1,0 +1,7 @@
+{
+  "name": "sync-records",
+  "version": "1.0.0",
+  "description": "CloudBase 云函数：台账校验与人工修正优先冲突同步",
+  "type": "commonjs",
+  "main": "index.js"
+}

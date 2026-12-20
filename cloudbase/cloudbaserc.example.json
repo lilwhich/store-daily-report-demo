@@ -1,0 +1,32 @@
+{
+  "envId": "<YOUR_CLOUDBASE_ENV_ID>",
+  "version": "2.0",
+  "$schema": "https://framework-1258016615.tcloudbaseapp.com/schema/latest.json",
+  "functionRoot": "cloudbase/functions",
+  "functions": [
+    {
+      "name": "sync-records",
+      "timeout": 15,
+      "envVariables": {
+        "DEFAULT_ORG_ID": "default-org"
+      },
+      "runtime": "Nodejs24.11",
+      "memorySize": 1024,
+      "type": "HTTP",
+      "handler": "index.main"
+    }
+  ],
+  "hosting": {
+    "root": ".",
+    "ignore": [
+      ".git/**",
+      "node_modules/**",
+      "tests/**",
+      "cloudbase/**",
+      "config/cloudbase.config.js",
+      "*.md",
+      "server.js",
+      "package.json"
+    ]
+  }
+}
