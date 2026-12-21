@@ -17,6 +17,12 @@ import { planImport } from '../src/core/ledger.js';
 import { analyzeLedger } from '../src/core/analysis.js';
 import { buildSingleDayFill } from '../src/core/fill.js';
 import { resolveRecordConflict } from '../src/core/sync.js';
+import {
+  buildDashboardData,
+  buildDashboardRecordsCsv,
+  buildDashboardWorkbookSheets,
+} from '../src/core/dashboard.js';
+import { readWorkbookXlsx, writeWorkbookXlsx } from '../src/core/xlsx.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -105,5 +111,35 @@ describe('公开脱敏演示版 · 数据中台四层链路验证', () => {
     const reimp = planImport(base, [{ store_id: s.id, values: { trial_flight: 25, revisit: 20, mystery_drill: 1, video_1min: 2 }, src: { trial_flight: 'rule', revisit: 'rule', mystery_drill: 'rule', video_1min: 'rule' } }], '2026-12-20', DEFAULT_STORES_DATA);
     assert.equal(reimp.nextRecords.find((r) => r.store_id === s.id).values.trial_flight, 10);
     assert.equal(reimp.protectedCount, 1);
+  });
+
+  it('[demo#07] 全景数据看板：全量跨日聚合、督导筛选、日志分类与 CSV / 6 表 XLSX 导出', async () => {
+    const seed = buildDemoSeedData('2026-12-19');
+    const cfg = createDefaultConfig();
+    const dash = buildDashboardData({
+      records: seed.records,
+      stores: DEFAULT_STORES_DATA,
+      fillStatuses: [],
+      senderMappings: seed.senderMappings,
+      conflictLogs: seed.conflictLogs,
+      analysisSnapshots: [],
+      sheetMap: DEFAULT_SHEET_MAP,
+      analysisConfig: cfg.analysis,
+      rangeMode: 'all',
+    });
+
+    assert.equal(dash.range.allDatesCount, 10);
+    assert.equal(dash.matrix.rows.length, 26);
+    assert.equal(dash.overview.activeMappingCount, 6);
+    assert.equal(dash.overview.syncConflictCount, 1);
+    assert.equal(dash.overview.mappingAuditCount, 1);
+    assert.ok(dash.overview.sheetMapExpiry.minMaxDate);
+
+    const csv = buildDashboardRecordsCsv(dash.filteredRecords);
+    assert.equal(csv.startsWith('\uFEFF'), true);
+    const sheets = buildDashboardWorkbookSheets(dash);
+    assert.equal(sheets.length, 6);
+    const parsed = await readWorkbookXlsx(writeWorkbookXlsx(sheets));
+    assert.equal(parsed.sheets.length, 6);
   });
 });

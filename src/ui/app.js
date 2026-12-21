@@ -55,7 +55,14 @@ import {
 } from '../store/cloud-adapter.js';
 
 import { copyTextToClipboard, downloadBytes, esc } from './helpers.js';
+import {
+  buildDashboardData,
+  buildDashboardRecordsCsv,
+  buildDashboardWorkbookSheets,
+  collectAllDates,
+} from '../core/dashboard.js';
 import { renderWorkbenchView } from './workbench.js';
+import { renderDashboardView } from './dashboard-view.js';
 import { renderLedgerView } from './ledger-view.js';
 import { renderTrendsView } from './trends-view.js';
 import { renderSettingsView } from './settings-view.js';
@@ -81,8 +88,19 @@ const state = {
   storageFallbackWarning: '',
   lastError: null, // { message, retryFn }
 
-  activeTab: 'workbench', // 'workbench' | 'ledger' | 'trends' | 'settings'
+  activeTab: 'workbench', // 'workbench' | 'dashboard' | 'ledger' | 'trends' | 'settings'
   ledgerSubTab: 'daily',
+  dashboardRangeMode: 'all', // 'all' | '7' | '14' | '30' | 'custom'
+  dashboardStartDate: '',
+  dashboardEndDate: '',
+  dashboardSupervisorFilter: '__all__',
+  dashboardMetricFilter: 'all',
+  dashboardStatusFilter: 'all',
+  dashboardKeyword: '',
+  dashboardOnlyReported: false,
+  dashboardDetailTab: 'records', // 'records' | 'stores' | 'logs' | 'anomalies' | 'snapshots'
+  dashboardLogType: 'all', // 'all' | 'sync_conflict' | 'mapping'
+  dashboardShowAllRecords: false,
   trendWindowDays: 7,
   analysisStartDate: '',
   analysisEndDate: '',
@@ -90,6 +108,10 @@ const state = {
   analysisSortBy: 'completion', // 'completion' | 'total' | 'missed'
   analysisSupervisorFilter: '__all__',
   showAnalysisConfig: false,
+  mappingCardView: 'by-store', // 'by-store' | 'by-sender'
+  editStoreAttrId: '',
+  bindStoreId: '',
+  selectedMappingChipId: '',
   rebindMappingId: '',
   editMappingId: '',
   lastBatchImportReport: null,
@@ -514,7 +536,7 @@ function renderTopbarAndBanners(flowInfo) {
 
     <div class="banners">
       <div class="banner banner-info" style="font-size:12.5px;">
-        <span><strong>🧪 公开脱敏演示版：</strong>全部门店、督导姓名、微信昵称与台账数据均为虚构示例；运行于浏览器本地 Mock 模式，可放心体验完整「解析 → 复核 → 回填 → 台账 → 分析」链路。</span>
+        <span><strong>🧪 公开脱敏演示版：</strong>全部门店、督导姓名、微信昵称与台账数据均为虚构示例；运行于浏览器本地 Mock 模式，可放心体验完整「解析 → 复核 → 回填 → 看板 → 台账 → 分析」链路。</span>
       </div>
       ${
         state.syncSummary?.mode === 'cloudbase' &&
@@ -593,6 +615,8 @@ export function renderApp() {
   let pageHtml = '';
   if (state.activeTab === 'workbench') {
     pageHtml = renderWorkbenchView(state, flowInfo);
+  } else if (state.activeTab === 'dashboard') {
+    pageHtml = renderDashboardView(state);
   } else if (state.activeTab === 'ledger') {
     pageHtml = renderLedgerView(state);
   } else if (state.activeTab === 'trends') {
@@ -602,6 +626,7 @@ export function renderApp() {
   }
 
   const filledCount = state.fillCards.filter((c) => c.filled).length;
+  const allDatesCount = collectAllDates(state.allRecords, state.allFillStatuses).length;
 
   root.innerHTML = `
     <div class="layout">
@@ -615,6 +640,10 @@ export function renderApp() {
           <button type="button" class="nav-btn ${state.activeTab === 'workbench' ? 'active' : ''}" data-action="goto-tab" data-tab="workbench">
             <span>今日工作台</span>
             <span class="nav-badge">${filledCount}/4 表</span>
+          </button>
+          <button type="button" class="nav-btn ${state.activeTab === 'dashboard' ? 'active' : ''}" data-action="goto-tab" data-tab="dashboard">
+            <span>数据看板</span>
+            <span class="nav-badge">${allDatesCount} 天</span>
           </button>
           <button type="button" class="nav-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-action="goto-tab" data-tab="ledger">
             <span>数据台账</span>
@@ -650,6 +679,7 @@ export function renderApp() {
 
     <nav class="mobile-tabbar" aria-label="移动端导航">
       <button type="button" class="mobile-tab-btn ${state.activeTab === 'workbench' ? 'active' : ''}" data-action="goto-tab" data-tab="workbench">工作台</button>
+      <button type="button" class="mobile-tab-btn ${state.activeTab === 'dashboard' ? 'active' : ''}" data-action="goto-tab" data-tab="dashboard">看板</button>
       <button type="button" class="mobile-tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-action="goto-tab" data-tab="ledger">台账</button>
       <button type="button" class="mobile-tab-btn ${state.activeTab === 'trends' ? 'active' : ''}" data-action="goto-tab" data-tab="trends">分析</button>
       <button type="button" class="mobile-tab-btn ${state.activeTab === 'settings' ? 'active' : ''}" data-action="goto-tab" data-tab="settings">设置</button>
@@ -840,6 +870,18 @@ function bindGlobalEvents() {
       e.preventDefault();
       executeParseText(e.target.value);
     }
+    if (e.target.id === 'dash-keyword' && e.key === 'Enter') {
+      e.preventDefault();
+      state.dashboardKeyword = e.target.value || '';
+      const s = document.getElementById('dash-start-date')?.value;
+      const en = document.getElementById('dash-end-date')?.value;
+      if (s && en) {
+        state.dashboardRangeMode = 'custom';
+        state.dashboardStartDate = s;
+        state.dashboardEndDate = en;
+      }
+      renderApp();
+    }
   });
 
   // 2. change 事件（日期选择器、文件上传、核对表与台账单元格改数）
@@ -848,6 +890,24 @@ function bindGlobalEvents() {
 
     if (t.id === 'global-date-picker' && t.value) {
       setGlobalDate(t.value, true);
+      return;
+    }
+
+    if (t.id === 'dash-sup-filter') {
+      state.dashboardSupervisorFilter = t.value || '__all__';
+      renderApp();
+      return;
+    }
+
+    if (t.id === 'dash-status-filter') {
+      state.dashboardStatusFilter = t.value || 'all';
+      renderApp();
+      return;
+    }
+
+    if (t.id === 'dash-only-reported') {
+      state.dashboardOnlyReported = Boolean(t.checked);
+      renderApp();
       return;
     }
 
@@ -992,6 +1052,202 @@ function bindGlobalEvents() {
       state.activeTab = 'ledger';
       state.ledgerSubTab = 'daily';
       renderApp();
+      return;
+    }
+
+    if (action === 'jump-to-workbench-date') {
+      const targetDate = btn.getAttribute('data-date');
+      if (targetDate) setGlobalDate(targetDate, true);
+      state.activeTab = 'workbench';
+      renderApp();
+      return;
+    }
+
+    // 全景数据看板交互
+    if (action === 'set-dashboard-range') {
+      state.dashboardRangeMode = btn.getAttribute('data-range') || 'all';
+      renderApp();
+      return;
+    }
+
+    if (action === 'apply-dashboard-filters') {
+      const s = document.getElementById('dash-start-date')?.value || '';
+      const en = document.getElementById('dash-end-date')?.value || '';
+      const sup = document.getElementById('dash-sup-filter')?.value || '__all__';
+      const st = document.getElementById('dash-status-filter')?.value || 'all';
+      const kw = document.getElementById('dash-keyword')?.value || '';
+      if (s && en) {
+        state.dashboardRangeMode = 'custom';
+        state.dashboardStartDate = s;
+        state.dashboardEndDate = en;
+      }
+      state.dashboardSupervisorFilter = sup;
+      state.dashboardStatusFilter = st;
+      state.dashboardKeyword = kw;
+      renderApp();
+      return;
+    }
+
+    if (action === 'reset-dashboard-filters') {
+      state.dashboardRangeMode = 'all';
+      state.dashboardStartDate = '';
+      state.dashboardEndDate = '';
+      state.dashboardSupervisorFilter = '__all__';
+      state.dashboardMetricFilter = 'all';
+      state.dashboardStatusFilter = 'all';
+      state.dashboardKeyword = '';
+      state.dashboardOnlyReported = false;
+      state.dashboardLogType = 'all';
+      renderApp();
+      return;
+    }
+
+    if (action === 'set-dashboard-metric') {
+      state.dashboardMetricFilter = btn.getAttribute('data-metric') || 'all';
+      renderApp();
+      return;
+    }
+
+    if (action === 'set-dashboard-detail-tab') {
+      state.dashboardDetailTab = btn.getAttribute('data-detail-tab') || 'records';
+      renderApp();
+      return;
+    }
+
+    if (action === 'set-dashboard-log-type') {
+      state.dashboardLogType = btn.getAttribute('data-log-type') || 'all';
+      renderApp();
+      return;
+    }
+
+    if (action === 'toggle-dashboard-show-all') {
+      state.dashboardShowAllRecords = !state.dashboardShowAllRecords;
+      renderApp();
+      return;
+    }
+
+    if (action === 'dashboard-sync-now' && state.syncManager) {
+      const res = await state.syncManager.syncNow();
+      await reloadFromRepo();
+      showToast(res.message, !res.ok);
+      return;
+    }
+
+    if (action === 'view-dashboard-cell') {
+      const d = btn.getAttribute('data-date') || '';
+      const sid = btn.getAttribute('data-store-id') || '';
+      const rec = state.allRecords.find((r) => r.record_date === d && r.store_id === sid);
+      const st = state.stores.find((s) => s.id === sid);
+      if (!rec) return;
+      const metricNameMap = Object.fromEntries(
+        (state.config.metrics || DEFAULT_METRICS).map((m) => [m.key, m.name])
+      );
+      const srcLabelMap = { rule: '规则', ai: 'AI+复核', manual: '人工锁', zero: '补0' };
+      const sum = METRIC_KEYS.reduce((a, k) => a + (Number(rec.values?.[k]) || 0), 0);
+      const statusBadge = rec.reported
+        ? '<span class="chip chip-success" style="font-size:11px;padding:1px 7px;">真实上报</span>'
+        : rec.manual && Object.keys(rec.manual).length
+          ? '<span class="chip chip-warning" style="font-size:11px;padding:1px 7px;">人工补录</span>'
+          : '<span class="chip" style="font-size:11px;padding:1px 7px;">未报补0</span>';
+      state.modal = {
+        title: `${st?.short_name || sid} · ${d}`,
+        bodyHtml: `
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;font-size:12.5px;color:var(--text-secondary);">
+            ${statusBadge}
+            <span>${esc(st?.supervisor || '未分配督导')}</span>
+            <span>· 微信名：<strong>${esc(rec.reporter_nickname || '无')}</strong></span>
+            <span>· 合计：<strong>${sum}</strong></span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px;">
+            ${METRIC_KEYS.map((k) => {
+              const v = Number(rec.values?.[k]) || 0;
+              const src = rec.src?.[k] || 'zero';
+              const locked = Boolean(rec.manual?.[k]);
+              return `
+                <div style="padding:10px;border:1px solid var(--border-color);border-radius:var(--radius-sm);background:${locked ? '#fffbeb' : 'var(--bg-subtle)'};">
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                    <span class="metric-pill ${k}">${esc(metricNameMap[k] || k)}</span>
+                    <span class="src-tag src-${esc(locked ? 'manual' : src)}">${esc(locked ? '人工锁' : srcLabelMap[src] || src)}</span>
+                  </div>
+                  <div style="font-family:var(--font-mono);font-size:20px;font-weight:800;margin-top:6px;">${v}</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+          <div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;">原始群聊文本</div>
+          <div class="pending-raw">${esc(rec.raw_text || '（无原始文本，可能为未报自动补0或手动录入）')}</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:8px;">
+            门店全称：${esc(st?.name || rec.store_name_snapshot || sid)} · 更新时间：${esc(String(rec.updated_at || '-').slice(0, 19).replace('T', ' '))}
+          </div>
+        `,
+        confirmText: '前往该日台账编辑',
+        onConfirm: () => {
+          state.modal = null;
+          setGlobalDate(d, true);
+          state.activeTab = 'ledger';
+          state.ledgerSubTab = 'daily';
+          renderApp();
+        },
+      };
+      renderApp();
+      return;
+    }
+
+    if (action === 'export-dashboard-csv') {
+      const dash = buildDashboardData({
+        records: state.allRecords,
+        stores: state.stores,
+        fillStatuses: state.allFillStatuses,
+        senderMappings: state.config?.sender_mappings || [],
+        conflictLogs: state.conflictLogs || [],
+        analysisSnapshots: state.analysisSnapshots || [],
+        sheetMap: state.sheetMap,
+        syncSummary: state.syncSummary,
+        analysisConfig: state.config?.analysis,
+        rangeMode: state.dashboardRangeMode || 'all',
+        startDate: state.dashboardStartDate || '',
+        endDate: state.dashboardEndDate || '',
+        fallbackDate: state.dataDate,
+        supervisorFilter: state.dashboardSupervisorFilter || '__all__',
+        metricFilter: state.dashboardMetricFilter || 'all',
+        statusFilter: state.dashboardStatusFilter || 'all',
+        keyword: state.dashboardKeyword || '',
+        onlyReported: Boolean(state.dashboardOnlyReported),
+        logTypeFilter: state.dashboardLogType || 'all',
+      });
+      const csv = buildDashboardRecordsCsv(dash.filteredRecords);
+      const bytes = new TextEncoder().encode(csv);
+      downloadBytes(bytes, `门店数据看板明细_${dash.range.startDate}_${dash.range.endDate}.csv`);
+      showToast(`✓ 已导出 ${dash.filteredRecords.length} 条明细 CSV`);
+      return;
+    }
+
+    if (action === 'export-dashboard-xlsx') {
+      const dash = buildDashboardData({
+        records: state.allRecords,
+        stores: state.stores,
+        fillStatuses: state.allFillStatuses,
+        senderMappings: state.config?.sender_mappings || [],
+        conflictLogs: state.conflictLogs || [],
+        analysisSnapshots: state.analysisSnapshots || [],
+        sheetMap: state.sheetMap,
+        syncSummary: state.syncSummary,
+        analysisConfig: state.config?.analysis,
+        rangeMode: state.dashboardRangeMode || 'all',
+        startDate: state.dashboardStartDate || '',
+        endDate: state.dashboardEndDate || '',
+        fallbackDate: state.dataDate,
+        supervisorFilter: state.dashboardSupervisorFilter || '__all__',
+        metricFilter: state.dashboardMetricFilter || 'all',
+        statusFilter: state.dashboardStatusFilter || 'all',
+        keyword: state.dashboardKeyword || '',
+        onlyReported: Boolean(state.dashboardOnlyReported),
+        logTypeFilter: state.dashboardLogType || 'all',
+      });
+      const sheets = buildDashboardWorkbookSheets(dash);
+      const bytes = writeWorkbookXlsx(sheets);
+      downloadBytes(bytes, `门店全量数据看板_${dash.range.startDate}_${dash.range.endDate}.xlsx`);
+      showToast(`✓ 已导出全量 6 表报告：门店全量数据看板_${dash.range.startDate}_${dash.range.endDate}.xlsx`);
       return;
     }
 
@@ -1199,10 +1455,6 @@ function bindGlobalEvents() {
           const actor = state.syncSummary?.uid || 'local';
           const nowIso = new Date().toISOString();
           const curMappings = state.config.sender_mappings || [];
-          const nextNickMap = {
-            ...(state.config.nick_map || {}),
-            [rememberedNick.key]: rememberedNick.storeId,
-          };
           try {
             const added = addSenderMapping(
               curMappings,
@@ -1216,7 +1468,6 @@ function bindGlobalEvents() {
               state.stores
             );
             state.config = await state.repo.saveConfig({
-              nick_map: nextNickMap,
               sender_mappings: added.mappings,
             });
             if (typeof state.repo.addConflictLogs === 'function') {
@@ -1230,7 +1481,6 @@ function bindGlobalEvents() {
             }
             showToast(`✓ 已绑定「${rememberedNick.rawNick}」并加入同步队列`);
           } catch (mapErr) {
-            state.config = await state.repo.saveConfig({ nick_map: nextNickMap });
             showToast(`该发送者已存在映射：${mapErr.message}`, true);
           }
         }
@@ -1717,11 +1967,150 @@ function bindGlobalEvents() {
           id: newId,
           name: '新门店全称',
           short_name: '新门店',
+          supervisor: '',
           aliases: [{ text: '新门店', strong: true }],
           sort_order: state.stores.length + 1,
           active: true,
         },
       ];
+      state.mappingCardView = 'by-store';
+      state.editStoreAttrId = newId;
+      state.bindStoreId = '';
+      state.selectedMappingChipId = '';
+      renderApp();
+      setTimeout(() => document.getElementById(`sa-name-${newId}`)?.focus?.(), 0);
+      return;
+    }
+
+    if (action === 'switch-mapping-view') {
+      const nextView = btn.getAttribute('data-view') === 'by-sender' ? 'by-sender' : 'by-store';
+      state.mappingCardView = nextView;
+      state.bindStoreId = '';
+      state.editStoreAttrId = '';
+      state.selectedMappingChipId = '';
+      state.rebindMappingId = '';
+      state.editMappingId = '';
+      renderApp();
+      return;
+    }
+
+    if (action === 'open-batch-import-view') {
+      state.mappingCardView = 'by-sender';
+      renderApp();
+      setTimeout(() => {
+        const el = document.getElementById('sm-batch-input');
+        el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        el?.focus?.();
+      }, 0);
+      return;
+    }
+
+    if (action === 'toggle-store-attr-edit') {
+      const sid = btn.getAttribute('data-store-id') || '';
+      state.editStoreAttrId = state.editStoreAttrId === sid ? '' : sid;
+      state.bindStoreId = '';
+      state.selectedMappingChipId = '';
+      state.rebindMappingId = '';
+      state.editMappingId = '';
+      renderApp();
+      return;
+    }
+
+    if (action === 'close-store-attr-edit') {
+      state.editStoreAttrId = '';
+      renderApp();
+      return;
+    }
+
+    if (action === 'save-single-store') {
+      const sid = btn.getAttribute('data-store-id') || '';
+      const active = document.getElementById(`sa-active-${sid}`)?.checked ?? true;
+      const supervisor = document.getElementById(`sa-supervisor-${sid}`)?.value?.trim() || '';
+      const name = document.getElementById(`sa-name-${sid}`)?.value?.trim() || '';
+      const short_name = document.getElementById(`sa-short-${sid}`)?.value?.trim() || name;
+      const aliasStr = document.getElementById(`sa-aliases-${sid}`)?.value || '';
+      if (!name) {
+        showToast('门店全称不能为空', true);
+        return;
+      }
+      const aliases = aliasStr
+        .split(/[、,，;；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((a) => parseAliasEntry(a, short_name, name));
+      const nextStores = state.stores.map((s, idx) =>
+        s.id === sid
+          ? { ...s, name, short_name, supervisor, aliases, active, sort_order: s.sort_order ?? idx + 1 }
+          : s
+      );
+      await state.repo.saveStores(nextStores);
+      if (state.syncManager) {
+        state.syncManager.enqueueMeta('stores', 'all', nextStores);
+        await triggerAutoSyncIfPossible();
+      }
+      state.editStoreAttrId = '';
+      await reloadFromRepo();
+      showToast(`✓ 已保存门店「${short_name}」属性与别名`);
+      return;
+    }
+
+    if (action === 'open-store-bind') {
+      const sid = btn.getAttribute('data-store-id') || '';
+      state.bindStoreId = state.bindStoreId === sid ? '' : sid;
+      state.editStoreAttrId = '';
+      state.selectedMappingChipId = '';
+      state.rebindMappingId = '';
+      state.editMappingId = '';
+      renderApp();
+      if (state.bindStoreId) {
+        setTimeout(() => document.getElementById('sm-inline-sender')?.focus?.(), 0);
+      }
+      return;
+    }
+
+    if (action === 'cancel-store-bind') {
+      state.bindStoreId = '';
+      renderApp();
+      return;
+    }
+
+    if (action === 'commit-store-bind') {
+      const storeId = btn.getAttribute('data-store-id') || '';
+      const sender = document.getElementById('sm-inline-sender')?.value?.trim() || '';
+      const note = document.getElementById('sm-inline-note')?.value?.trim() || '';
+      const actor = state.syncSummary?.uid || 'local';
+      try {
+        const res = addSenderMapping(
+          state.config.sender_mappings || [],
+          { sender, storeId, note, actor },
+          state.stores
+        );
+        state.config = await state.repo.saveConfig({ sender_mappings: res.mappings });
+        if (typeof state.repo.addConflictLogs === 'function') {
+          await state.repo.addConflictLogs([res.auditLog]);
+          state.conflictLogs = [res.auditLog, ...(state.conflictLogs || [])];
+        }
+        if (state.syncManager) {
+          state.syncManager.enqueueMeta('sender_mappings', 'all', res.mappings);
+          state.syncManager.enqueueMeta('audit_log', res.auditLog.id, res.auditLog);
+          await triggerAutoSyncIfPossible();
+        }
+        state.bindStoreId = '';
+        renderApp();
+        showToast(`✓ 已绑定「${sender}」并加入同步队列`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'select-mapping-chip') {
+      const mid = btn.getAttribute('data-mapping-id') || '';
+      state.selectedMappingChipId = state.selectedMappingChipId === mid ? '' : mid;
+      state.bindStoreId = '';
+      state.editStoreAttrId = '';
+      state.rebindMappingId = '';
+      state.editMappingId = '';
       renderApp();
       return;
     }
@@ -1872,6 +2261,7 @@ function bindGlobalEvents() {
           state.syncManager.enqueueMeta('audit_log', res.auditLog.id, res.auditLog);
           await triggerAutoSyncIfPossible();
         }
+        if (!nextActive && state.selectedMappingChipId === mid) state.selectedMappingChipId = '';
         await reloadFromRepo();
         showToast(`✓ 已${nextActive ? '启用' : '停用'}映射：「${res.mapping.sender}」`);
       } catch (err) {
@@ -1916,6 +2306,7 @@ function bindGlobalEvents() {
           await triggerAutoSyncIfPossible();
         }
         state.rebindMappingId = '';
+        state.selectedMappingChipId = '';
         await reloadFromRepo();
         showToast(`✓ 已改绑并停用旧映射（历史已入表台账未改写）`);
       } catch (err) {
@@ -1960,6 +2351,7 @@ function bindGlobalEvents() {
           await triggerAutoSyncIfPossible();
         }
         state.editMappingId = '';
+        state.selectedMappingChipId = '';
         await reloadFromRepo();
         showToast(`✓ 已保存映射修改`);
       } catch (err) {
@@ -1987,6 +2379,7 @@ function bindGlobalEvents() {
           if (res.auditLog) state.syncManager.enqueueMeta('audit_log', res.auditLog.id, res.auditLog);
           await triggerAutoSyncIfPossible();
         }
+        if (state.selectedMappingChipId === mid) state.selectedMappingChipId = '';
         await reloadFromRepo();
         showToast(`已删除映射：「${res.removed.sender}」`);
       }
@@ -2042,7 +2435,19 @@ function bindGlobalEvents() {
         }
         state.syncSummary = state.syncManager.getSummary();
         renderApp();
-        showToast(`✓ 已登录 CloudBase：${session.displayName}（${session.role}）`);
+        try {
+          const syncRes = await state.syncManager.syncNow();
+          await reloadFromRepo();
+          renderApp();
+          showToast(
+            syncRes.ok
+              ? `✓ 已登录：${session.displayName}（${session.role}）· 已拉取云端数据`
+              : `✓ 已登录：${session.displayName}（${session.role}），同步提示：${syncRes.message}`,
+            !syncRes.ok
+          );
+        } catch (syncErr) {
+          showToast(`✓ 已登录：${session.displayName}（${session.role}），自动同步失败：${syncErr.message}`, true);
+        }
       } catch (err) {
         showToast(`登录失败：${err.message}`, true);
       }
@@ -2162,7 +2567,11 @@ function bindGlobalEvents() {
 async function registerServiceWorker() {
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     try {
-      await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      const reg = await navigator.serviceWorker.register('./sw.js', {
+        scope: './',
+        updateViaCache: 'none',
+      });
+      reg.update?.().catch(() => {});
     } catch {
       // 非 HTTPS 本地非 localhost 或受限环境忽略 SW 注册失败
     }
@@ -2254,6 +2663,11 @@ async function bootstrap() {
   bindGlobalEvents();
   renderApp();
   registerServiceWorker();
+  if (state.syncSummary?.mode === 'cloudbase' && state.syncSummary?.authenticated) {
+    triggerAutoSyncIfPossible()
+      .then(() => renderApp())
+      .catch(() => {});
+  }
 }
 
 bootstrap();

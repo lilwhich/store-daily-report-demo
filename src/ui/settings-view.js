@@ -1,9 +1,10 @@
 /**
  * 系统设置视图：
  *   1. 目标在线表格 .xlsx 结构导入器与行名一键对齐（审计修复 #9、#10、#11、#14）
- *   2. 门店名单（稳定 store_id）与群昵称别名、已记住昵称（nick_map）管理
+ *   2. 门店与发送者映射（合并视图：按门店总览 / 按微信名明细 + 批量导入）
  *   3. 四项冻结指标的识别关键词自定义
  *   4. 开报时间、数据日期偏移、补 0 策略与可选 AI 接口配置
+ *   5. 云端多端同步与冲突日志
  */
 
 import { esc } from './helpers.js';
@@ -219,80 +220,434 @@ function renderSheetMapSection(state) {
   `;
 }
 
-function renderStoresSection(state) {
+function renderStoreAttrInlineRow(s) {
+  return `
+    <tr style="background:#f8fbff;" data-store-attr-row="${esc(s.id)}">
+      <td colspan="4">
+        <div style="padding:8px 4px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <strong style="font-size:12.5px;color:var(--primary);">编辑门店属性：${esc(s.short_name)}（ID：${esc(s.id)}，改全称不断链历史台账）</strong>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+              <input type="checkbox" id="sa-active-${esc(s.id)}" ${s.active !== false ? 'checked' : ''} />
+              启用此门店
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
+              <span>督导 / 分组</span>
+              <input type="text" class="input" id="sa-supervisor-${esc(s.id)}" placeholder="未分配" value="${esc(s.supervisor || '')}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
+              <span>显示简称</span>
+              <input type="text" class="input" id="sa-short-${esc(s.id)}" value="${esc(s.short_name)}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;grid-column:span 2;min-width:220px;">
+              <span>门店全称（须与在线表格行首完全一致）</span>
+              <input type="text" class="input" id="sa-name-${esc(s.id)}" value="${esc(s.name)}" />
+            </label>
+          </div>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
+            <span>门店正文别名（无发送者时按文本匹配，顿号/逗号分隔；前缀 <code>!</code> 豁免歧义如 <code>!中心城MALL</code>）</span>
+            <input type="text" class="input" id="sa-aliases-${esc(s.id)}" value="${esc(formatAliasesForInput(s.aliases))}" />
+          </label>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="button" class="btn btn-sm" data-action="close-store-attr-edit">取消</button>
+            <button type="button" class="btn btn-primary btn-sm" data-action="save-single-store" data-store-id="${esc(s.id)}">保存此门店</button>
+          </div>
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+function renderStoreBindInlineRow(s) {
+  return `
+    <tr style="background:#f0fdf4;">
+      <td colspan="4">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:6px 4px;">
+          <span style="font-size:12px;font-weight:600;color:#166534;">给「${esc(s.short_name)}」新增绑定微信名：</span>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;min-width:150px;flex:1;">
+            <span>微信名（发送者）</span>
+            <input type="text" class="input" id="sm-inline-sender" placeholder="如：店长小王" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;min-width:130px;flex:1;">
+            <span>备注（可选）</span>
+            <input type="text" class="input" id="sm-inline-note" placeholder="如：新任店长" />
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" data-action="commit-store-bind" data-store-id="${esc(s.id)}">确认绑定</button>
+          <button type="button" class="btn btn-sm" data-action="cancel-store-bind">取消</button>
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+function renderSelectedChipActionRow(m, storeOptionsHtml, isRebinding, isEditing) {
+  if (isEditing) {
+    return `
+      <tr style="background:#eff6ff;">
+        <td colspan="4">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:6px 4px;">
+            <span style="font-size:12px;font-weight:600;color:var(--primary);">修改绑定「${esc(m.sender)}」：</span>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+              <span>微信名</span>
+              <input type="text" class="input" id="sm-edit-sender" style="width:140px;" value="${esc(m.sender)}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+              <span>归属门店</span>
+              <select class="select" id="sm-edit-store" style="min-width:180px;">${storeOptionsHtml(m.store_id)}</select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+              <span>备注</span>
+              <input type="text" class="input" id="sm-edit-note" style="width:130px;" value="${esc(m.note || '')}" />
+            </label>
+            <button type="button" class="btn btn-primary btn-sm" data-action="commit-edit-mapping" data-mapping-id="${esc(m.id)}">保存</button>
+            <button type="button" class="btn btn-sm" data-action="cancel-edit-mapping">取消</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+  if (isRebinding) {
+    return `
+      <tr style="background:#fffbeb;">
+        <td colspan="4">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:6px 4px;">
+            <span style="font-size:12px;font-weight:600;color:#92400e;">改绑「${esc(m.sender)}」（旧记录停用保留，历史台账不变）：</span>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+              <span>新微信名</span>
+              <input type="text" class="input" id="sm-rebind-sender" style="width:140px;" value="${esc(m.sender)}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+              <span>新门店</span>
+              <select class="select" id="sm-rebind-store" style="min-width:180px;">${storeOptionsHtml(m.store_id)}</select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+              <span>改绑原因</span>
+              <input type="text" class="input" id="sm-rebind-note" style="width:140px;" placeholder="如：店长更换" />
+            </label>
+            <button type="button" class="btn btn-primary btn-sm" data-action="commit-rebind-mapping" data-mapping-id="${esc(m.id)}">确认改绑</button>
+            <button type="button" class="btn btn-sm" data-action="cancel-rebind-mapping">取消</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+  return `
+    <tr style="background:var(--bg-subtle);">
+      <td colspan="4">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:4px;">
+          <span style="font-size:12.5px;">
+            微信名 <strong>「${esc(m.sender)}」</strong>
+            ${m.note ? `<span style="color:var(--text-secondary);">· ${esc(m.note)}</span>` : ''}
+            <span style="color:var(--text-muted);font-family:var(--font-mono);font-size:11px;margin-left:6px;">${esc(String(m.updated_at || '').slice(0, 19).replace('T', ' '))}</span>
+          </span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" data-action="open-rebind-mapping" data-mapping-id="${esc(m.id)}">改绑</button>
+            <button type="button" class="btn btn-sm" data-action="open-edit-mapping" data-mapping-id="${esc(m.id)}">修改</button>
+            <button type="button" class="btn btn-sm" data-action="toggle-sender-mapping" data-mapping-id="${esc(m.id)}" data-next-active="false">停用</button>
+            <button type="button" class="btn btn-sm" style="color:var(--danger);" data-action="delete-sender-mapping" data-mapping-id="${esc(m.id)}">删除</button>
+            <button type="button" class="btn btn-sm" data-action="select-mapping-chip" data-mapping-id="">收起</button>
+          </div>
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+function renderStoreAndSenderSection(state) {
   const storeById = new Map(state.stores.map((s) => [s.id, s]));
-  const nickEntries = Object.entries(state.config.nick_map || {});
+  const activeStores = state.stores.filter((s) => s.active !== false);
+  const mappings = state.config.sender_mappings || [];
+  const activeMappings = mappings.filter((m) => m.active !== false);
+  const disabledCount = mappings.length - activeMappings.length;
+  const viewMode = state.mappingCardView === 'by-sender' ? 'by-sender' : 'by-store';
+  const editStoreAttrId = state.editStoreAttrId || '';
+  const bindStoreId = state.bindStoreId || '';
+  const selectedChipId = state.selectedMappingChipId || '';
+  const rebindId = state.rebindMappingId || '';
+  const editId = state.editMappingId || '';
+  const batchReport = state.lastBatchImportReport || null;
+  const isUnauthCloud =
+    state.syncSummary?.mode === 'cloudbase' && !state.syncSummary?.authenticated;
+
+  const activeByStore = new Map();
+  for (const m of activeMappings) {
+    if (!activeByStore.has(m.store_id)) activeByStore.set(m.store_id, []);
+    activeByStore.get(m.store_id).push(m);
+  }
+
+  const storeOptionsHtml = (selectedId = '') =>
+    activeStores
+      .map(
+        (s) =>
+          `<option value="${esc(s.id)}" ${s.id === selectedId ? 'selected' : ''}>${esc(s.short_name)}（${esc(s.name)}）</option>`
+      )
+      .join('');
 
   return `
-    <div class="card">
+    <div class="card" id="settings-sender-mapping-card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">2. 门店名单与群昵称映射（共 ${state.stores.length} 家，稳定 ID 关联）</h2>
-          <p class="card-sub">修改「门店全称」以对齐在线表格行首（历史台账按 ID 关联绝不断链）；别名以顿号或逗号分隔，前缀加 <code>!</code> 表示明确归属豁免子串歧义（如 <code>!旗舰MALL</code>）。</p>
+          <h2 class="card-title">2. 门店与发送者映射（${state.stores.length} 家门店 · ${activeMappings.length} 条生效绑定${disabledCount > 0 ? ` / ${disabledCount} 条停用` : ''}）</h2>
+          <p class="card-sub">
+            同一张表管齐门店属性（督导分组、表格行全称、正文别名）与微信名绑定；<strong>同一微信名同一时间仅允许绑定一家门店</strong>，店长更换请点「改绑」保留历史且不改写已入表台账。
+          </p>
         </div>
-        <div class="toolbar-right">
-          <button type="button" class="btn btn-sm" data-action="add-store-row">+ 新增门店</button>
-          <button type="button" class="btn btn-primary btn-sm" data-action="save-stores-table">保存门店修改</button>
+        <div class="toolbar-right" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <div style="display:inline-flex;border:1px solid var(--border-color);border-radius:var(--radius-sm);overflow:hidden;">
+            <button type="button" class="btn btn-sm ${viewMode === 'by-store' ? 'btn-primary' : ''}" style="border:none;border-radius:0;" data-action="switch-mapping-view" data-view="by-store">按门店总览</button>
+            <button type="button" class="btn btn-sm ${viewMode === 'by-sender' ? 'btn-primary' : ''}" style="border:none;border-radius:0;" data-action="switch-mapping-view" data-view="by-sender">按微信名明细</button>
+          </div>
+          ${
+            viewMode === 'by-store'
+              ? `<button type="button" class="btn btn-sm" data-action="add-store-row">+ 新增门店</button>
+                 <button type="button" class="btn btn-sm" data-action="open-batch-import-view">批量导入</button>`
+              : ''
+          }
         </div>
       </div>
 
-      <div class="table-wrap" style="max-height:460px;overflow-y:auto;">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>启用</th>
-              <th>督导 / 分组</th>
-              <th>门店全称（须与在线表格行首完全一致）</th>
-              <th>显示简称</th>
-              <th>群昵称 / 识别别名（顿号或逗号分隔）</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${state.stores
-              .map(
-                (s) => `
-                  <tr data-store-edit-row="${esc(s.id)}">
-                    <td style="font-family:var(--font-mono);color:var(--text-muted);font-size:12px;">${esc(s.id)}</td>
-                    <td><input type="checkbox" data-field="active" ${s.active !== false ? 'checked' : ''} /></td>
-                    <td><input type="text" class="input" style="width:110px;" placeholder="未分配" data-field="supervisor" value="${esc(s.supervisor || '')}" /></td>
-                    <td><input type="text" class="input" style="width:100%;min-width:240px;" data-field="name" value="${esc(s.name)}" /></td>
-                    <td><input type="text" class="input" style="width:120px;" data-field="short_name" value="${esc(s.short_name)}" /></td>
-                    <td><input type="text" class="input" style="width:100%;min-width:220px;" data-field="aliases" value="${esc(formatAliasesForInput(s.aliases))}" /></td>
+      ${
+        isUnauthCloud && mappings.length === 0
+          ? `<div class="banner banner-info" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+              <span>当前未登录 CloudBase，尚未拉取云端已配置的微信名绑定。登录后将自动同步到此处。</span>
+              <a href="#settings-cloud-card" class="btn btn-primary btn-sm" style="text-decoration:none;">去登录 ↓</a>
+            </div>`
+          : ''
+      }
+
+      ${
+        viewMode === 'by-store'
+          ? `<div class="table-wrap" style="max-height:540px;overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:54px;">ID</th>
+                    <th style="min-width:210px;">门店 / 督导分组</th>
+                    <th style="min-width:240px;">已绑定微信名（点击标签可改绑/停用/删除）</th>
+                    <th style="width:140px;white-space:nowrap;">操作</th>
                   </tr>
-                `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
+                </thead>
+                <tbody>
+                  ${state.stores
+                    .map((s) => {
+                      const storeMappings = activeByStore.get(s.id) || [];
+                      const isDisabledStore = s.active === false;
+                      const selectedInThisStore = storeMappings.find((m) => m.id === selectedChipId);
+                      const mainRow = `
+                        <tr style="${isDisabledStore ? 'opacity:0.55;' : ''}">
+                          <td style="font-family:var(--font-mono);color:var(--text-muted);font-size:12px;">${esc(s.id)}</td>
+                          <td>
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                              <strong>${esc(s.short_name)}</strong>
+                              ${s.supervisor ? `<span class="chip" style="font-size:11px;padding:1px 6px;">${esc(s.supervisor)}</span>` : ''}
+                              ${isDisabledStore ? `<span class="chip chip-danger" style="font-size:11px;padding:1px 6px;">已停用</span>` : ''}
+                            </div>
+                            <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px;">${esc(s.name)}</div>
+                          </td>
+                          <td>
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                              ${
+                                storeMappings.length === 0
+                                  ? `<span style="font-size:12px;color:var(--text-muted);">未绑定</span>`
+                                  : storeMappings
+                                      .map((m) => {
+                                        const isSel = m.id === selectedChipId;
+                                        return `<button
+                                          type="button"
+                                          class="chip ${isSel ? 'chip-primary' : 'chip-success'}"
+                                          style="cursor:pointer;font-size:12px;padding:2px 9px;white-space:nowrap;border:${isSel ? '1px solid var(--primary)' : '1px solid transparent'};"
+                                          data-action="select-mapping-chip"
+                                          data-mapping-id="${esc(isSel ? '' : m.id)}"
+                                          title="点击管理该微信名绑定"
+                                        >${esc(m.sender)}</button>`;
+                                      })
+                                      .join('')
+                              }
+                              <button
+                                type="button"
+                                class="btn btn-sm"
+                                style="font-size:11px;padding:2px 7px;"
+                                data-action="open-store-bind"
+                                data-store-id="${esc(s.id)}"
+                              >+ 绑定</button>
+                            </div>
+                          </td>
+                          <td style="white-space:nowrap;">
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              data-action="toggle-store-attr-edit"
+                              data-store-id="${esc(s.id)}"
+                            >${editStoreAttrId === s.id ? '收起属性' : '店名/别名'}</button>
+                          </td>
+                        </tr>
+                      `;
+                      const extraRows = [
+                        bindStoreId === s.id ? renderStoreBindInlineRow(s) : '',
+                        selectedInThisStore
+                          ? renderSelectedChipActionRow(
+                              selectedInThisStore,
+                              storeOptionsHtml,
+                              rebindId === selectedInThisStore.id,
+                              editId === selectedInThisStore.id
+                            )
+                          : '',
+                        editStoreAttrId === s.id ? renderStoreAttrInlineRow(s) : '',
+                      ].join('');
+                      return mainRow + extraRows;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+          : `
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;padding:12px;border:1px solid var(--border-color);border-radius:var(--radius-md);background:var(--bg-subtle);">
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:150px;flex:1;">
+                <span>微信名（发送者）</span>
+                <input type="text" class="input" id="sm-add-sender" placeholder="如：店长小王" />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:200px;flex:1.4;">
+                <span>归属门店</span>
+                <select class="select" id="sm-add-store">
+                  <option value="">-- 请选择门店 --</option>
+                  ${storeOptionsHtml()}
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:140px;flex:1;">
+                <span>备注（可选）</span>
+                <input type="text" class="input" id="sm-add-note" placeholder="如：新任店长" />
+              </label>
+              <button type="button" class="btn btn-primary btn-sm" data-action="add-sender-mapping">+ 新增绑定</button>
+            </div>
 
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-color);">
-        <div style="font-size:13px;font-weight:700;margin-bottom:8px;">已记住的群昵称映射（核对时勾选“永久记住”自动写入，共 ${nickEntries.length} 条）</div>
-        ${
-          nickEntries.length === 0
-            ? `<div style="font-size:12px;color:var(--text-muted);">暂无额外记住的群昵称。在工作台处理未知昵称时勾选“永久记住”即可自动沉淀在此。</div>`
-            : `<div style="display:flex;gap:8px;flex-wrap:wrap;">
-                ${nickEntries
-                  .map(([nk, sid]) => {
-                    const st = storeById.get(sid);
-                    return `
-                      <span class="chip chip-primary">
-                        <span>「${esc(nk)}」 → ${esc(st?.short_name || sid)}</span>
-                        <button
-                          type="button"
-                          style="border:none;background:transparent;color:var(--danger);cursor:pointer;font-weight:700;padding:0 2px;"
-                          title="删除此昵称记忆"
-                          data-action="remove-nick-map"
-                          data-nick-key="${esc(nk)}"
-                        >✕</button>
-                      </span>
-                    `;
-                  })
-                  .join('')}
-              </div>`
-        }
-      </div>
+            ${
+              mappings.length === 0
+                ? `<div style="padding:18px;text-align:center;font-size:13px;color:var(--text-secondary);background:var(--bg-subtle);border-radius:var(--radius-md);margin-bottom:14px;">${
+                    isUnauthCloud
+                      ? '当前未登录 CloudBase，尚未拉取云端已配置的发送者映射。请点击下方「5. 云端多端同步」登录账号并同步。'
+                      : '当前无已绑定映射。请在此新增绑定、批量导入，或在工作台处理未绑定发送者时勾选「绑定发送者」自动沉淀。'
+                  }</div>`
+                : `<div class="table-wrap" style="max-height:380px;overflow-y:auto;margin-bottom:14px;">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>微信名</th>
+                          <th>归属门店</th>
+                          <th style="white-space:nowrap;">状态</th>
+                          <th>备注</th>
+                          <th>最近更新时间</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${mappings
+                          .map((m) => {
+                            const st = storeById.get(m.store_id);
+                            const isActive = m.active !== false;
+                            const storeText = st ? `${st.short_name}（${st.name}）` : m.store_id;
+                            if (editId === m.id) {
+                              return `
+                                <tr>
+                                  <td><input type="text" class="input" id="sm-edit-sender" style="width:130px;" value="${esc(m.sender)}" /></td>
+                                  <td>
+                                    <select class="select" id="sm-edit-store" style="min-width:180px;">
+                                      ${storeOptionsHtml(m.store_id)}
+                                    </select>
+                                  </td>
+                                  <td style="white-space:nowrap;"><span class="chip ${isActive ? 'chip-success' : ''}" style="white-space:nowrap;">${isActive ? '生效' : '停用'}</span></td>
+                                  <td><input type="text" class="input" id="sm-edit-note" style="width:130px;" value="${esc(m.note || '')}" /></td>
+                                  <td style="font-family:var(--font-mono);font-size:11.5px;white-space:nowrap;">${esc(String(m.updated_at || '').slice(0, 19).replace('T', ' '))}</td>
+                                  <td style="white-space:nowrap;">
+                                    <button type="button" class="btn btn-primary btn-sm" data-action="commit-edit-mapping" data-mapping-id="${esc(m.id)}">保存</button>
+                                    <button type="button" class="btn btn-sm" data-action="cancel-edit-mapping">取消</button>
+                                  </td>
+                                </tr>
+                              `;
+                            }
+                            const mainRow = `
+                              <tr style="${isActive ? '' : 'opacity:0.65;'}">
+                                <td><strong>${esc(m.sender)}</strong></td>
+                                <td>${esc(storeText)}</td>
+                                <td style="white-space:nowrap;"><span class="chip ${isActive ? 'chip-success' : ''}" style="font-size:11px;padding:1px 7px;white-space:nowrap;">${isActive ? '生效' : '停用'}</span></td>
+                                <td style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">${esc(m.note || '-')}</td>
+                                <td style="font-family:var(--font-mono);font-size:11.5px;white-space:nowrap;">${esc(String(m.updated_at || '').slice(0, 19).replace('T', ' '))}</td>
+                                <td style="white-space:nowrap;">
+                                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                                    ${
+                                      isActive
+                                        ? `<button type="button" class="btn btn-sm" data-action="open-rebind-mapping" data-mapping-id="${esc(m.id)}">改绑</button>`
+                                        : ''
+                                    }
+                                    <button type="button" class="btn btn-sm" data-action="toggle-sender-mapping" data-mapping-id="${esc(m.id)}" data-next-active="${isActive ? 'false' : 'true'}">${isActive ? '停用' : '启用'}</button>
+                                    <button type="button" class="btn btn-sm" data-action="open-edit-mapping" data-mapping-id="${esc(m.id)}">修改</button>
+                                    <button type="button" class="btn btn-sm" data-action="delete-sender-mapping" data-mapping-id="${esc(m.id)}">删除</button>
+                                  </div>
+                                </td>
+                              </tr>
+                            `;
+                            if (rebindId !== m.id) return mainRow;
+                            return `${mainRow}
+                              <tr style="background:#fffbeb;">
+                                <td colspan="6">
+                                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:6px 2px;">
+                                    <span style="font-size:12px;font-weight:600;color:#92400e;">改绑「${esc(m.sender)}」（旧记录停用保留，历史台账不变）：</span>
+                                    <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+                                      <span>新微信名</span>
+                                      <input type="text" class="input" id="sm-rebind-sender" style="width:140px;" value="${esc(m.sender)}" />
+                                    </label>
+                                    <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+                                      <span>新门店</span>
+                                      <select class="select" id="sm-rebind-store" style="min-width:190px;">
+                                        ${storeOptionsHtml(m.store_id)}
+                                      </select>
+                                    </label>
+                                    <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
+                                      <span>改绑原因</span>
+                                      <input type="text" class="input" id="sm-rebind-note" style="width:150px;" placeholder="如：店长更换" />
+                                    </label>
+                                    <button type="button" class="btn btn-primary btn-sm" data-action="commit-rebind-mapping" data-mapping-id="${esc(m.id)}">确认改绑</button>
+                                    <button type="button" class="btn btn-sm" data-action="cancel-rebind-mapping">取消</button>
+                                  </div>
+                                </td>
+                              </tr>
+                            `;
+                          })
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>`
+            }
+
+            <div style="padding-top:12px;border-top:1px solid var(--border-color);">
+              <div style="font-size:13px;font-weight:700;margin-bottom:6px;">批量导入（「微信名 门店」两列文本，支持空格 / Tab / 逗号分隔）</div>
+              <textarea id="sm-batch-input" class="input" style="width:100%;min-height:84px;font-family:var(--font-mono);font-size:12px;margin-bottom:8px;" placeholder="示例：&#10;店长甲 青溪街&#10;店长乙	东城中心城"></textarea>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" data-action="batch-import-mappings">执行批量导入</button>
+                <span style="font-size:12px;color:var(--text-secondary);">将逐行校验门店存在性与同名唯一性，并报告失败行明细。</span>
+              </div>
+              ${
+                batchReport
+                  ? `<div class="banner ${batchReport.failed.length > 0 ? 'banner-warning' : 'banner-success'}" style="margin-top:10px;display:block;">
+                      <div><strong>批量导入结果：</strong>成功导入 <strong>${batchReport.addedCount}</strong> 条，失败 <strong>${batchReport.failed.length}</strong> 行。</div>
+                      ${
+                        batchReport.failed.length > 0
+                          ? `<ul style="margin:6px 0 0 18px;font-size:12px;">
+                              ${batchReport.failed
+                                .map(
+                                  (f) => `<li>第 ${f.lineNo} 行「<code>${esc(f.raw)}</code>」：${esc(f.reason)}</li>`
+                                )
+                                .join('')}
+                            </ul>`
+                          : ''
+                      }
+                    </div>`
+                  : ''
+              }
+            </div>
+          `
+      }
     </div>
   `;
 }
@@ -304,7 +659,7 @@ function renderMetricsAndRulesSection(state) {
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">4. 四项业务指标与识别关键词</h2>
+            <h2 class="card-title">3. 四项业务指标与识别关键词</h2>
             <p class="card-sub">指标 key 与专属配色固定；可按群内习惯增删识别别名（注意 1min/1分钟 中的 1 受保护不当数值）。</p>
           </div>
           <div class="toolbar-right">
@@ -338,7 +693,7 @@ function renderMetricsAndRulesSection(state) {
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">5. 轮次规则与可选 AI 接口</h2>
+            <h2 class="card-title">4. 轮次规则与可选 AI 接口</h2>
             <p class="card-sub">所有日期轮次固定按北京时间（Asia/Shanghai）推算；AI 结果逐指标经本地规则引擎强制复核。</p>
           </div>
           <button type="button" class="btn btn-primary btn-sm" data-action="save-general-config">保存规则配置</button>
@@ -415,7 +770,7 @@ function renderCloudSyncSection(state) {
     <div class="card" id="settings-cloud-card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">6. 云端多端同步与冲突日志（腾讯云 CloudBase PostgreSQL）</h2>
+          <h2 class="card-title">5. 云端多端同步与冲突日志（腾讯云 CloudBase PostgreSQL）</h2>
           <p class="card-sub">
             架构：本地 IndexedDB 优先写入 → 离线暂存队列 → 恢复在线双向同步；冲突裁决遵循<strong>「人工修正优先」</strong>并留痕审计日志。匿名访问严格拒绝（RLS 策略）。
           </p>
@@ -550,181 +905,10 @@ function renderCloudSyncSection(state) {
   `;
 }
 
-function renderSenderMappingsSection(state) {
-  const storeById = new Map(state.stores.map((s) => [s.id, s]));
-  const activeStores = state.stores.filter((s) => s.active !== false);
-  const mappings = state.config.sender_mappings || [];
-  const activeCount = mappings.filter((m) => m.active !== false).length;
-  const rebindId = state.rebindMappingId || '';
-  const editId = state.editMappingId || '';
-  const batchReport = state.lastBatchImportReport || null;
-  const storeOptionsHtml = (selectedId = '') =>
-    activeStores
-      .map(
-        (s) =>
-          `<option value="${esc(s.id)}" ${s.id === selectedId ? 'selected' : ''}>${esc(s.short_name)}（${esc(s.name)}）</option>`
-      )
-      .join('');
-
-  return `
-    <div class="card" id="settings-sender-mapping-card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">3. 发送者映射（微信名 → 门店，共 ${mappings.length} 条 / 生效 ${activeCount} 条）</h2>
-          <p class="card-sub">
-            群聊消息不报门店名时，按发送者微信名归属门店；<strong>同一微信名同一时间仅允许绑定一家门店</strong>。店长更换请使用「改绑」（停用旧映射保留历史，不改写已入表台账）；所有变更写入审计日志并随同步上云。
-          </p>
-        </div>
-      </div>
-
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px;padding:12px;border:1px solid var(--border-color);border-radius:var(--radius-md);background:var(--bg-subtle);">
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:150px;flex:1;">
-          <span>微信名（发送者）</span>
-          <input type="text" class="input" id="sm-add-sender" placeholder="如：店长小王" />
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:200px;flex:1.4;">
-          <span>归属门店</span>
-          <select class="select" id="sm-add-store">
-            <option value="">-- 请选择门店 --</option>
-            ${storeOptionsHtml()}
-          </select>
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:140px;flex:1;">
-          <span>备注（可选）</span>
-          <input type="text" class="input" id="sm-add-note" placeholder="如：新任店长" />
-        </label>
-        <button type="button" class="btn btn-primary btn-sm" data-action="add-sender-mapping">+ 新增绑定</button>
-      </div>
-
-      ${
-        mappings.length === 0
-          ? `<div style="padding:18px;text-align:center;font-size:13px;color:var(--text-secondary);background:var(--bg-subtle);border-radius:var(--radius-md);margin-bottom:14px;">当前无预置映射。请在此新增绑定、批量导入，或在工作台处理未绑定发送者时勾选「绑定发送者」自动沉淀。</div>`
-          : `<div class="table-wrap" style="max-height:360px;overflow-y:auto;margin-bottom:14px;">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>微信名</th>
-                    <th>归属门店</th>
-                    <th>状态</th>
-                    <th>备注</th>
-                    <th>最近更新时间</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${mappings
-                    .map((m) => {
-                      const st = storeById.get(m.store_id);
-                      const isActive = m.active !== false;
-                      const storeText = st ? `${st.short_name}（${st.name}）` : m.store_id;
-                      if (editId === m.id) {
-                        return `
-                          <tr>
-                            <td><input type="text" class="input" id="sm-edit-sender" style="width:130px;" value="${esc(m.sender)}" /></td>
-                            <td>
-                              <select class="select" id="sm-edit-store" style="min-width:180px;">
-                                ${storeOptionsHtml(m.store_id)}
-                              </select>
-                            </td>
-                            <td><span class="chip ${isActive ? 'chip-success' : ''}">${isActive ? '生效' : '停用'}</span></td>
-                            <td><input type="text" class="input" id="sm-edit-note" style="width:130px;" value="${esc(m.note || '')}" /></td>
-                            <td style="font-family:var(--font-mono);font-size:11.5px;white-space:nowrap;">${esc(String(m.updated_at || '').slice(0, 19).replace('T', ' '))}</td>
-                            <td style="white-space:nowrap;">
-                              <button type="button" class="btn btn-primary btn-sm" data-action="commit-edit-mapping" data-mapping-id="${esc(m.id)}">保存</button>
-                              <button type="button" class="btn btn-sm" data-action="cancel-edit-mapping">取消</button>
-                            </td>
-                          </tr>
-                        `;
-                      }
-                      const mainRow = `
-                        <tr style="${isActive ? '' : 'opacity:0.65;'}">
-                          <td><strong>${esc(m.sender)}</strong></td>
-                          <td>${esc(storeText)}</td>
-                          <td><span class="chip ${isActive ? 'chip-success' : ''}" style="font-size:11px;padding:1px 7px;">${isActive ? '生效' : '停用'}</span></td>
-                          <td style="font-size:12px;color:var(--text-secondary);">${esc(m.note || '-')}</td>
-                          <td style="font-family:var(--font-mono);font-size:11.5px;white-space:nowrap;">${esc(String(m.updated_at || '').slice(0, 19).replace('T', ' '))}</td>
-                          <td style="white-space:nowrap;">
-                            <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                              ${
-                                isActive
-                                  ? `<button type="button" class="btn btn-sm" data-action="open-rebind-mapping" data-mapping-id="${esc(m.id)}">改绑</button>`
-                                  : ''
-                              }
-                              <button type="button" class="btn btn-sm" data-action="toggle-sender-mapping" data-mapping-id="${esc(m.id)}" data-next-active="${isActive ? 'false' : 'true'}">${isActive ? '停用' : '启用'}</button>
-                              <button type="button" class="btn btn-sm" data-action="open-edit-mapping" data-mapping-id="${esc(m.id)}">修改</button>
-                              <button type="button" class="btn btn-sm" data-action="delete-sender-mapping" data-mapping-id="${esc(m.id)}">删除</button>
-                            </div>
-                          </td>
-                        </tr>
-                      `;
-                      if (rebindId !== m.id) return mainRow;
-                      return `${mainRow}
-                        <tr style="background:#fffbeb;">
-                          <td colspan="6">
-                            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:6px 2px;">
-                              <span style="font-size:12px;font-weight:600;color:#92400e;">改绑「${esc(m.sender)}」（旧记录停用保留，历史台账不变）：</span>
-                              <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
-                                <span>新微信名</span>
-                                <input type="text" class="input" id="sm-rebind-sender" style="width:140px;" value="${esc(m.sender)}" />
-                              </label>
-                              <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
-                                <span>新门店</span>
-                                <select class="select" id="sm-rebind-store" style="min-width:190px;">
-                                  ${storeOptionsHtml(m.store_id)}
-                                </select>
-                              </label>
-                              <label style="display:flex;flex-direction:column;gap:2px;font-size:11.5px;">
-                                <span>改绑原因</span>
-                                <input type="text" class="input" id="sm-rebind-note" style="width:150px;" placeholder="如：店长更换" />
-                              </label>
-                              <button type="button" class="btn btn-primary btn-sm" data-action="commit-rebind-mapping" data-mapping-id="${esc(m.id)}">确认改绑</button>
-                              <button type="button" class="btn btn-sm" data-action="cancel-rebind-mapping">取消</button>
-                            </div>
-                          </td>
-                        </tr>
-                      `;
-                    })
-                    .join('')}
-                </tbody>
-              </table>
-            </div>`
-      }
-
-      <div style="padding-top:12px;border-top:1px solid var(--border-color);">
-        <div style="font-size:13px;font-weight:700;margin-bottom:6px;">批量导入（「微信名 门店」两列文本，支持空格 / Tab / 逗号分隔）</div>
-        <textarea id="sm-batch-input" class="input" style="width:100%;min-height:84px;font-family:var(--font-mono);font-size:12px;margin-bottom:8px;" placeholder="示例：&#10;店长甲 青溪街&#10;店长乙	东城中心城"></textarea>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" data-action="batch-import-mappings">执行批量导入</button>
-          <span style="font-size:12px;color:var(--text-secondary);">将逐行校验门店存在性与同名唯一性，并报告失败行明细。</span>
-        </div>
-        ${
-          batchReport
-            ? `<div class="banner ${batchReport.failed.length > 0 ? 'banner-warning' : 'banner-success'}" style="margin-top:10px;display:block;">
-                <div><strong>批量导入结果：</strong>成功导入 <strong>${batchReport.addedCount}</strong> 条，失败 <strong>${batchReport.failed.length}</strong> 行。</div>
-                ${
-                  batchReport.failed.length > 0
-                    ? `<ul style="margin:6px 0 0 18px;font-size:12px;">
-                        ${batchReport.failed
-                          .map(
-                            (f) => `<li>第 ${f.lineNo} 行「<code>${esc(f.raw)}</code>」：${esc(f.reason)}</li>`
-                          )
-                          .join('')}
-                      </ul>`
-                    : ''
-                }
-              </div>`
-            : ''
-        }
-      </div>
-    </div>
-  `;
-}
-
 export function renderSettingsView(state) {
   return `
     ${renderSheetMapSection(state)}
-    ${renderStoresSection(state)}
-    ${renderSenderMappingsSection(state)}
+    ${renderStoreAndSenderSection(state)}
     ${renderMetricsAndRulesSection(state)}
     ${renderCloudSyncSection(state)}
   `;

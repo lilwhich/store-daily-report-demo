@@ -3,10 +3,10 @@
  * 策略：
  *   - 绝不缓存 config/cloudbase.config.js（敏感本地配置）或非同源 API 请求
  *   - HTML 导航走网络优先、离线回退缓存 index.html
- *   - 静态 JS / CSS / 图标走缓存优先并后台更新（Stale-While-Revalidate）
+ *   - 静态 JS / CSS / 图标走网络优先、离线回退缓存
  */
 
-const CACHE_NAME = 'store-daily-report-demo-v1';
+const CACHE_NAME = 'store-daily-report-demo-v2';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -37,12 +37,14 @@ const PRECACHE_URLS = [
   './src/core/flow.js',
   './src/core/sync.js',
   './src/core/analysis.js',
+  './src/core/dashboard.js',
   './src/store/repo.js',
   './src/store/idb-repo.js',
   './src/store/cloud-adapter.js',
   './src/ui/app.js',
   './src/ui/helpers.js',
   './src/ui/workbench.js',
+  './src/ui/dashboard-view.js',
   './src/ui/ledger-view.js',
   './src/ui/trends-view.js',
   './src/ui/settings-view.js',

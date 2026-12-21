@@ -956,6 +956,190 @@ html, body {
   background: #dc2626;
 }
 
+/* 全景数据看板样式 */
+.dash-kpi-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dash-kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.dash-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.dash-dual-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.dash-legend-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid var(--border-color);
+  vertical-align: middle;
+  margin-right: 3px;
+}
+
+.dashboard-matrix-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.dashboard-matrix-table th,
+.dashboard-matrix-table td {
+  border-right: 1px solid var(--bg-subtle);
+}
+
+.matrix-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--bg-surface);
+  min-width: 148px;
+  max-width: 210px;
+  border-right: 1px solid var(--border-color) !important;
+  box-shadow: 2px 0 6px rgba(15, 23, 42, 0.04);
+}
+
+.dashboard-matrix-table thead .matrix-sticky-col {
+  z-index: 4;
+  background: var(--bg-subtle);
+}
+
+.dashboard-matrix-table tfoot .matrix-sticky-col {
+  background: var(--bg-subtle);
+}
+
+.matrix-store-name {
+  font-weight: 600;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.matrix-store-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
+.matrix-date-th {
+  text-align: center !important;
+  padding: 6px 4px !important;
+  min-width: 56px;
+}
+
+.matrix-date-btn {
+  border: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+
+.matrix-date-btn:hover {
+  background: var(--c-trial-bg);
+  color: var(--primary);
+}
+
+.matrix-td {
+  padding: 4px !important;
+  text-align: center !important;
+  vertical-align: middle;
+}
+
+.matrix-cell-btn {
+  position: relative;
+  min-width: 44px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s, border-color 0.1s;
+}
+
+.matrix-cell-btn:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.matrix-cell-btn.is-hit {
+  background: var(--success-bg);
+  color: #166534;
+  border-color: var(--success-border);
+}
+
+.matrix-cell-btn.is-reported {
+  background: #f1f5f9;
+  color: var(--text-main);
+  border-color: var(--border-color);
+}
+
+.matrix-cell-btn.is-manual {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fcd34d;
+}
+
+.matrix-cell-btn.is-zero {
+  background: #f8fafc;
+  color: var(--text-muted);
+  font-weight: 400;
+  font-style: italic;
+}
+
+.matrix-cell-empty {
+  color: var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.matrix-lock-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d97706;
+}
+
+.matrix-summary-td {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: nowrap;
+  background: #fcfdff;
+}
+
+.matrix-foot-row td {
+  background: var(--bg-subtle);
+  border-top: 2px solid var(--border-strong);
+}
+
 /* 移动端底部导航（默认桌面隐藏） */
 .mobile-tabbar {
   display: none;
@@ -1013,7 +1197,8 @@ html, body {
   .fill-grid,
   .kpi-grid,
   .kpi-grid-6,
-  .form-grid {
+  .form-grid,
+  .dash-dual-grid {
     grid-template-columns: 1fr;
   }
   .toolbar-left,
@@ -1044,7 +1229,7 @@ html, body {
   }
   .mobile-tabbar {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     position: fixed;
     bottom: 0;
     left: 0;
@@ -1057,12 +1242,13 @@ html, body {
   .mobile-tab-btn {
     border: none;
     background: transparent;
-    padding: 8px 4px;
+    padding: 8px 2px;
     font-size: 12px;
     font-weight: 600;
     color: var(--text-secondary);
     border-radius: var(--radius-sm);
     cursor: pointer;
+    white-space: nowrap;
   }
   .mobile-tab-btn.active {
     color: var(--primary);
